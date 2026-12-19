@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.2] - 2026-12-19
+- Restore the model grid on DSH 0.3 while keeping support for the DSH 0.2 catalog API.
+- Distinguish a failed catalog request from an empty model list and retry when the picker reopens.
+
 ## [1.1.1] - 2026-11-28
 - Show provider labels only when selectable models come from multiple providers.
 - Align the team mode label with the model names and the switch with the final effort column. Use the picker's violet accent when team mode is enabled.

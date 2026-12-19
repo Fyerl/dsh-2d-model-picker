@@ -12,7 +12,7 @@
  *     @deepseek-ai/dsh-client-store / dsh-client-ui-slots / dsh-client-ui-primitives /
  *     dsh-client-ui-dockkit。
  *
- * 数据全部来自 DSH 真实会话：读 = modelSelection 投影，列 = modelCatalog，
+ * 数据全部来自 DSH：读 = modelSelection 投影，列 = 宿主模型目录，
  * 写 = remote.session.selectModel。没有任何假数据。
  */
 window.__ModuleLoader__.load({
@@ -139,20 +139,30 @@ window.__ModuleLoader__.load({
       return projection
     }
 
-    function useModelCatalog(ctx) {
+    function useModelCatalog(ctx, fetchCatalog) {
       const [catalog, setCatalog] = React.useState(null)
+      const [failed, setFailed] = React.useState(false)
+      const retry = React.useRef(null)
       React.useEffect(() => {
         let alive = true
         let latestRequest = 0
         const load = () => {
           const request = ++latestRequest
           Promise.resolve()
-            .then(() => ctx.remote.session.modelCatalog())
+            .then(fetchCatalog)
             .then((result) => {
-              if (alive && request === latestRequest && result && result.ok) setCatalog(result.value)
+              if (!alive || request !== latestRequest) return
+              if (!result?.ok || !Array.isArray(result.value?.groups)) {
+                throw new Error(result?.error?.code || 'Invalid model catalog')
+              }
+              setCatalog(result.value)
+              setFailed(false)
             })
-            .catch(() => {})
+            .catch(() => {
+              if (alive && request === latestRequest) setFailed(true)
+            })
         }
+        retry.current = load
         const disposers = []
         for (const event of [
           'llm/adapters-updated',
@@ -167,10 +177,11 @@ window.__ModuleLoader__.load({
         load()
         return () => {
           alive = false
+          retry.current = null
           for (const dispose of disposers) { try { if (typeof dispose === 'function') dispose() } catch (error) {} }
         }
-      }, [ctx])
-      return catalog
+      }, [ctx, fetchCatalog])
+      return { catalog, failed, retry }
     }
 
     /* ---------------- 样式（走 DSH 主题 token，深浅色自动适配） ---------------- */
@@ -282,7 +293,7 @@ window.__ModuleLoader__.load({
 
       const projection = useSessionProjection(ctx, sessionId, 'modelSelection')
       const team = useSessionProjection(ctx, sessionId, 'agentTeam')
-      const catalog = useModelCatalog(ctx)
+      const { catalog, failed, retry } = useModelCatalog(ctx, props.__fetchCatalog)
       const rows = React.useMemo(() => {
         const list = flattenModels(catalog)
         const scored = list.map((e, i) => ({
@@ -770,7 +781,13 @@ window.__ModuleLoader__.load({
           className: 'dsh2d-trigger' + (currentIsMax ? ' dsh2d-max' : ''),
           type: 'button',
           disabled: disabled,
-          onClick: () => { if (!disabled) { setOpen((o) => !o); setPreview(null); setError('') } },
+          onClick: () => {
+            if (disabled) return
+            if (!open && failed) retry.current?.()
+            setOpen((o) => !o)
+            setPreview(null)
+            setError('')
+          },
           title: selectionLabel,
           'aria-label': '选择模型与推理强度：' + selectionLabel,
           'aria-expanded': open,
@@ -793,7 +810,7 @@ window.__ModuleLoader__.load({
             : subagentLocked
               ? '当前会话由子代理路由接管，不能修改模型或思考强度。'
               : rowCount === 0
-                ? '没有可用模型'
+                ? failed ? '模型列表加载失败，请重新打开重试' : catalog ? '没有可用模型' : '正在加载模型…'
                 : ''
         const svg = h(
           'svg',
@@ -903,7 +920,7 @@ window.__ModuleLoader__.load({
     }
 
     /* ---------------- 挂载 ---------------- */
-    function apply(ctx) {
+    function mountPicker(ctx, fetchCatalog) {
       const teamRemote = createSnapshotStore(null)
       ctx.inject(['remote', 'remote.agentTeams'], (scope) => {
         scope.effect(() => {
@@ -913,6 +930,7 @@ window.__ModuleLoader__.load({
       })
       const Bound = (props) => h(GridSelector, Object.assign({}, props, {
         __ctx: ctx,
+        __fetchCatalog: fetchCatalog,
         __teamRemote: teamRemote,
         key: props.sessionId,
       }))
@@ -921,6 +939,17 @@ window.__ModuleLoader__.load({
         ctx.slots.inject(SLOT, () => ctx.slots.register({ name: SLOT, priority: SLOT_PRIORITY }, Bound))
       } catch (cause) {
         if (typeof console !== 'undefined') console.warn('[dsh-2d-model-picker] 挂载失败：', cause)
+      }
+    }
+
+    function apply(ctx) {
+      // DSH 0.3 将目录移到了独立服务。仅在新版注入它，避免旧版一直等待不存在的依赖。
+      if (typeof ctx.remote.session.modelCatalog === 'function') {
+        mountPicker(ctx, () => ctx.remote.session.modelCatalog())
+      } else {
+        ctx.inject(['remote.models'], (scope) => {
+          mountPicker(scope, () => scope.remote.models.catalog())
+        })
       }
     }
 

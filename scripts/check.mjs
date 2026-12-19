@@ -31,6 +31,36 @@ vm.runInNewContext(read('client.js'), { window: { __ModuleLoader__: { load(value
 assert.equal(client.id, pkg.name)
 assert.equal(typeof client.factory, 'function')
 
+// DSH 0.2 exposes the catalog on session. In 0.3 it is only available inside
+// a scope that explicitly injects remote.models.
+const picker = client.factory((id) => ({
+  react: { createElement: (_, props) => props },
+  '@deepseek-ai/dsh-client-store': { createSnapshotStore: () => ({}) },
+}[id] ?? {}))
+assert.ok(!picker.inject.includes('remote.models'))
+for (const legacy of [true, false]) {
+  const expected = { ok: true, value: { groups: [] } }
+  const catalog = async () => expected
+  const mounts = []
+  const ctx = {
+    remote: { session: legacy ? { modelCatalog: catalog } : {} },
+    inject(deps, apply) {
+      if (!legacy && deps.includes('remote.models')) {
+        apply({ ...ctx, remote: { ...ctx.remote, models: { catalog } } })
+      }
+    },
+    slots: {
+      inject: (_, register) => register(),
+      register: ({ name }, component) => {
+        if (name === 'conversation.input.model') mounts.push(component)
+      },
+    },
+  }
+  picker.apply(ctx)
+  assert.equal(mounts.length, 1)
+  assert.equal(await mounts[0]({}).__fetchCatalog(), expected)
+}
+
 const repo = `https://github.com/Fyerl/${pkg.name}/blob/main/`
 const raw = `https://raw.githubusercontent.com/Fyerl/${pkg.name}/main/`
 for (const [file, headings] of [
